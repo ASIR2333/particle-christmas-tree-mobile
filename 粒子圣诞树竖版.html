@@ -1,0 +1,1141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>粒子圣诞树 · 竖版</title>
+<style>
+  html,body{margin:0;padding:0;width:100%;height:100%;background:#01040c;overflow:hidden}
+  #wrap{position:fixed;inset:0;background:#01040c}
+  #stage{position:absolute;left:50%;top:50%;width:1080px;height:1920px;transform-origin:center center}
+  #gl{position:absolute;inset:0;width:1080px;height:1920px;display:block}
+  /* 左侧代码层 */
+  #code{position:absolute;left:0;top:0;width:1080px;height:1920px;overflow:hidden;z-index:2;
+    -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 6%,#000 94%,transparent 100%);
+    mask-image:linear-gradient(to bottom,transparent 0,#000 6%,#000 94%,transparent 100%);
+    opacity:.15}
+  #codeInner{position:absolute;left:36px;top:0;will-change:transform;
+    font-family:"SF Mono",Consolas,"Cascadia Code","DejaVu Sans Mono",monospace;
+    font-size:25px;line-height:40px;white-space:pre;color:#aebfd6}
+  #codeInner .ln{display:inline-block;width:56px;margin-right:20px;text-align:right;color:#4d6076;user-select:none}
+  #codeInner .kw{color:#7fb4e8}
+  #codeInner .fn{color:#c9d9ee}
+  #codeInner .num{color:#e8c98a}
+  #codeInner .str{color:#9fd8b4}
+  #codeInner .cm{color:#5d7288;font-style:italic}
+  /* 祝福文字 */
+  #greet{position:absolute;left:0;top:132px;width:1080px;white-space:nowrap;z-index:3;opacity:0;pointer-events:none;text-align:center}
+  #greet .en{font-family:"Snell Roundhand","Brush Script MT","Segoe Script","Apple Chancery",cursive;
+    font-size:98px;line-height:1.15;font-style:italic;color:#f6d98c;letter-spacing:1px;
+    text-shadow:0 0 18px rgba(255,205,110,.75),0 0 46px rgba(255,180,70,.45),0 0 90px rgba(255,160,60,.30)}
+  #greet .zh{margin-top:20px;margin-left:0;font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+    font-size:40px;letter-spacing:8px;color:#f3e2b8;
+    text-shadow:0 0 14px rgba(255,205,110,.65),0 0 38px rgba(255,180,70,.35)}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage">
+    <canvas id="gl" width="1080" height="1920"></canvas>
+    <div id="code"><div id="codeInner"></div></div>
+    <div id="greet">
+      <div class="en">Merry Christmas</div>
+      <div class="zh">—— 圣诞快乐 · 2026 ——</div>
+    </div>
+  </div>
+</div>
+<script>
+"use strict";
+/* ============================================================
+   粒子圣诞树 · 14 秒循环
+   makeAurora() FBM 噪声极光幕布
+   makeStar()   五角星粒子，逐个沿弧线飞向树顶
+   makeFir()    四万针叶分层堆叠成树冠
+   makeRibbon() 螺旋彩带 / makeRings() 地面光环
+   makeFirework() 球面散射烟花
+   ============================================================ */
+const W = 1080, H = 1920, LOOP = 14;
+const TREE_X = 540;               // 竖版居中
+const TREE_TOP = 590, TREE_BASE = 1640, TREE_H = TREE_BASE - TREE_TOP;
+const STAR_TOP = { x: TREE_X, y: 532 };
+const STAR_HOME = { x: 540, y: 760, r: 308 };    // 开场大星（竖版居中，不溢出）
+const STAR_R_SMALL = 80;
+
+const params = new URLSearchParams(location.search);
+const HOLD = params.has("hold");
+let startAt = performance.now() - (parseFloat(params.get("t") || "0") * 1000);
+addEventListener("click", () => { startAt = performance.now(); });
+
+/* ---------- 舞台等比缩放 ---------- */
+const stage = document.getElementById("stage");
+function fit() {
+  const cover = innerWidth / innerHeight < 0.65;
+  const s = cover ? Math.max(innerWidth / W, innerHeight / H)
+                  : Math.min(innerWidth / W, innerHeight / H);
+  stage.style.transform = "translate(-50%,-50%) scale(" + s + ")";
+}
+addEventListener("resize", fit); fit();
+
+/* ---------- 左侧代码层（自己写的示意代码） ---------- */
+const CODE_LINES = [
+  "// fir-tree.js — aurora, particles and patience",
+  "const canvas = document.querySelector('#scene');",
+  "const gl = canvas.getContext('webgl');",
+  "const TAU = Math.PI * 2;",
+  "const rand = (a, b) => a + Math.random() * (b - a);",
+  "",
+  "function makeAurora(gl) {       // fbm curtain shader",
+  "  const frag = `",
+  "    float fbm(vec2 p) {",
+  "      float v = 0.0, a = 0.5;",
+  "      for (int i = 0; i < 5; i++) {",
+  "        v += a * noise(p);",
+  "        p = p * 2.03 + vec2(17.3, 9.1);",
+  "        a *= 0.52;",
+  "      }",
+  "      return v;",
+  "    }`;",
+  "  return compile(gl, frag);     // three slow curtains",
+  "}",
+  "",
+  "function makeStar(points = 7200) {",
+  "  const star = [];",
+  "  for (let i = 0; i < points; i++) {",
+  "    const edge = i % 10;              // ten edges",
+  "    const t = Math.random();",
+  "    const a = edge * TAU / 10 - Math.PI / 2;",
+  "    const b = a + TAU / 10;",
+  "    const r1 = edge % 2 ? 0.46 : 1.0;",
+  "    const r2 = edge % 2 ? 1.0 : 0.46;",
+  "    star.push({",
+  "      x: Math.cos(a) * r1 * (1 - t) + Math.cos(b) * r2 * t,",
+  "      y: Math.sin(a) * r1 * (1 - t) + Math.sin(b) * r2 * t,",
+  "      delay: rand(0, 0.65),           // leave one by one",
+  "      bow: rand(90, 260),             // bezier arc, no lines",
+  "    });",
+  "  }",
+  "  return star;",
+  "}",
+  "",
+  "function makeFir(needles = 42000) {",
+  "  const fir = [];",
+  "  for (let i = 0; i < needles; i++) {",
+  "    const h = Math.random();",
+  "    const tier = Math.min(7, (h * 8) | 0);  // drooping tiers",
+  "    const radius = 332 * Math.pow(1 - h, 0.92);",
+  "    fir.push({ h, tier, radius,",
+  "      angle: Math.random() * TAU,",
+  "      depth: Math.sqrt(Math.random()),",
+  "      shade: rand(0.35, 1.0), seed: Math.random() });",
+  "  }",
+  "  return fir;   // a cone of green light",
+  "}",
+  "",
+  "function makeRibbon(turns = 3.5, count = 7800) {",
+  "  return Array.from({ length: count }, (_, i) => {",
+  "    const s = i / count;              // top to bottom",
+  "    return { s, angle: s * turns * TAU };",
+  "  });",
+  "}",
+  "",
+  "function makeRings() {",
+  "  return [238, 328, 424, 522].map((r, i) => ({",
+  "    rx: r, ry: r * 0.2, speed: (i % 2 ? -1 : 1) * 0.12,",
+  "  }));",
+  "}",
+  "",
+  "function makeFirework(x, y, hue) {",
+  "  const sparks = [];",
+  "  for (let i = 0; i < 560; i++) {",
+  "    const u = rand(-1, 1), a = Math.random() * TAU;",
+  "    const s = Math.sqrt(1 - u * u);   // uniform sphere",
+  "    sparks.push({ x, y, vx: Math.cos(a) * s * 240,",
+  "      vy: u * 240, gravity: 150, hue });",
+  "  }",
+  "  return sparks;",
+  "}",
+  "",
+  "const palette = ['#ffd97a', '#eef4ff', '#8dffc9', '#ff9db0'];",
+  "const aurora = makeAurora(gl);",
+  "const star = makeStar();",
+  "const fir = makeFir();",
+  "const ribbon = makeRibbon();",
+  "const rings = makeRings();",
+  "",
+  "function frame(now) {",
+  "  const t = (now / 1000) % 14;   // fourteen seconds",
+  "  drawAurora(aurora, now);      // curtains breathing",
+  "  drawRings(rings, now);",
+  "  drawStar(star, t);            // arcs to the treetop",
+  "  drawFir(fir, t);              // needles stack bottom-up",
+  "  drawRibbon(ribbon, palette, t);",
+  "  if (t > 3) drawOrnaments(t);",
+  "  if (t > 5) drawGreeting('Merry Christmas');",
+  "  requestAnimationFrame(frame);",
+  "}",
+  "requestAnimationFrame(frame);",
+  "// merry christmas, and a happy new year",
+];
+function highlight(line) {
+  let s = line.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  s = s.replace(/(\/\/.*)$/, '<span class="cm">$1</span>');
+  if (s.indexOf('class="cm"') === -1 || s.indexOf("//") > 0) {
+    s = s.replace(/('[^']*')/g, '<span class="str">$1</span>');
+    s = s.replace(/\b(const|let|function|return|for|if|new|of|int|float|void)\b/g, '<span class="kw">$1</span>');
+    s = s.replace(/\b(makeAurora|makeStar|makeFir|makeRibbon|makeRings|makeFirework|drawAurora|drawRings|drawStar|drawFir|drawRibbon|drawOrnaments|drawGreeting|compile|noise|frame|rand)\b/g, '<span class="fn">$1</span>');
+    s = s.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="num">$1</span>');
+  }
+  return s || " ";
+}
+const codeInner = document.getElementById("codeInner");
+(function buildCode() {
+  let html = "";
+  for (let rep = 0; rep < 2; rep++)
+    CODE_LINES.forEach((l, i) => {
+      html += '<div><span class="ln">' + (i + 1) + "</span>" + highlight(l) + "</div>";
+    });
+  codeInner.innerHTML = html;
+})();
+const CODE_HALF = CODE_LINES.length * 40;
+
+/* ---------- WebGL ---------- */
+const gl = document.getElementById("gl").getContext("webgl", { alpha: false, antialias: true });
+function shader(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function program(vs, fs) {
+  const p = gl.createProgram();
+  gl.attachShader(p, shader(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p); return p;
+}
+
+/* 背景：FBM 极光幕布（三层）+ 星云 + 星空 + 雪雾 + 暗角 */
+const bgProg = program(
+  "attribute vec2 p; varying vec2 v; void main(){ v=p; gl_Position=vec4(p,0.,1.); }",
+  `precision highp float; varying vec2 v; uniform float uTime; uniform float uTree;
+   float hash(vec2 q){ return fract(sin(dot(q, vec2(127.1,311.7))) * 43758.5453); }
+   float noise(vec2 p){
+     vec2 i = floor(p), f = fract(p);
+     vec2 u = f * f * (3.0 - 2.0 * f);
+     return mix(mix(hash(i), hash(i + vec2(1.0,0.0)), u.x),
+                mix(hash(i + vec2(0.0,1.0)), hash(i + vec2(1.0,1.0)), u.x), u.y);
+   }
+   float fbm(vec2 p){
+     float v = 0.0, a = 0.5;
+     for (int i = 0; i < 5; i++){ v += a * noise(p); p = p * 2.03 + vec2(17.3, 9.1); a *= 0.52; }
+     return v;
+   }
+   float fbm3(vec2 p){
+     float v = 0.0, a = 0.55;
+     for (int i = 0; i < 3; i++){ v += a * noise(p); p = p * 2.11 + vec2(11.7, 5.3); a *= 0.5; }
+     return v;
+   }
+   // 一层极光幕：波浪下缘 + 竖直射线 + 向上渐隐
+   vec3 aurora(vec2 uv, float t, float seed, float base, float amp, float bright,
+               vec3 cEdge, vec3 cMid, vec3 cTop){
+     float x = uv.x;
+     float warp = fbm3(vec2(x * 2.1 + seed * 13.7 + t * 0.020, seed * 7.1 - t * 0.007));
+     float edge = base + amp * (warp - 0.5) * 2.0
+                + 0.045 * sin(x * 4.3 + seed * 9.0 + t * 0.055)
+                + 0.020 * sin(x * 9.7 - seed * 4.0 - t * 0.034);
+     float d = uv.y - edge;                       // >0 在幕内（向上）
+     // 幕褶：让射线横向弯曲、随高度倾斜
+     float fold = fbm3(vec2(x * 3.0 + seed * 5.3 + t * 0.016, uv.y * 0.85 - t * 0.008));
+     float rx = x + (fold - 0.5) * 0.16 + d * 0.13 * sin(seed * 21.0);
+     float rays = fbm(vec2(rx * 26.0 + seed * 31.0, uv.y * 1.7 - t * 0.030 + seed * 13.0));
+     rays = pow(clamp(rays * 1.42 - 0.20, 0.0, 1.0), 1.7);
+     float rays2 = fbm3(vec2(rx * 76.0 - t * 0.055 + seed * 47.0, uv.y * 2.6 - t * 0.045));
+     rays2 = pow(clamp(rays2 * 1.45 - 0.28, 0.0, 1.0), 2.0);
+     float rayMix = 0.38 + 0.85 * rays + 0.45 * rays2;
+     // 竖直剖面：下缘最亮，向上指数渐隐；下缘以下快速衰减，只留淡淡漫光
+     float prof = mix(exp(d * 8.5), exp(-d * 2.45), step(0.0, d));
+     float edgeGlow = exp(-abs(d) * 13.0);
+     float topFade = 1.0 - smoothstep(0.90, 1.10, uv.y);
+     float breathe = 0.80 + 0.20 * sin(t * 0.13 + seed * 17.0 + x * 2.6)
+                   + 0.08 * sin(t * 0.047 + seed * 29.0 - x * 4.0);
+     vec3 col = mix(cEdge, cMid, smoothstep(0.0, 0.20, d));
+     col = mix(col, cTop, smoothstep(0.16, 0.55, d));
+     float inten = bright * breathe * topFade
+                 * (prof * rayMix * 0.78 + edgeGlow * (0.20 + 0.48 * rays));
+     return col * inten;
+   }
+   void main(){
+     vec2 uv = v * 0.5 + 0.5;               // y up
+     float t = uTime;
+     // 深蓝夜空基底
+     vec3 col = mix(vec3(0.020,0.070,0.110), vec3(0.006,0.018,0.058), smoothstep(0.0, 0.95, uv.y));
+     // 星云雾气
+     float neb = fbm3(uv * vec2(2.2, 3.2) + vec2(t * 0.004, 0.0));
+     col += vec3(0.10,0.16,0.34) * pow(neb, 2.2) * 0.55 * smoothstep(0.25, 0.8, uv.y);
+     col += vec3(0.20,0.10,0.34) * pow(fbm3(uv * 2.4 + vec2(7.0 - t * 0.003, 3.0)), 2.6) * 0.4
+          * smoothstep(0.4, 0.95, uv.y);
+     // 三层极光幕：主幕亮绿、后幕青蓝、高幕紫（整体降亮，下缘上移）
+     vec3 aur = vec3(0.0);
+     aur += aurora(uv, t * 0.62 + 40.0, 3.0, 0.72, 0.09, 0.17,
+                   vec3(0.08,0.72,0.68), vec3(0.09,0.48,0.90), vec3(0.36,0.22,0.86));
+     aur += aurora(uv, t, 1.0, 0.58, 0.14, 0.33,
+                   vec3(0.30,0.92,0.44), vec3(0.07,0.84,0.54), vec3(0.13,0.40,0.94));
+     aur += aurora(uv, t * 1.35 + 90.0, 5.0, 0.83, 0.05, 0.10,
+                   vec3(0.32,0.68,0.92), vec3(0.28,0.38,0.92), vec3(0.52,0.27,0.88));
+     // 极光主要集中在上半部，向下渐隐到深蓝近黑，下部只留淡淡绿光晕
+     aur *= 0.10 + 0.90 * smoothstep(0.10, 0.50, uv.y);
+     col += aur;
+     // 树后暗衬：沿树冠锥形轮廓局部压暗背景，让树从极光里跳出来（随树生成淡入）
+     vec2 px = vec2(uv.x * 1080.0, (1.0 - uv.y) * 1920.0);
+     float coneH = clamp((1640.0 - px.y) / 1050.0, 0.0, 1.0);
+     float coneHW = mix(398.0, 28.0, pow(coneH, 0.92));
+     float coneDist = abs(px.x - 540.0) - coneHW;
+     float coneBand = smoothstep(530.0, 1690.0, px.y) * smoothstep(1770.0, 1645.0, px.y);
+     float halo = exp(-max(coneDist, 0.0) * max(coneDist, 0.0) / 16200.0);
+     col *= 1.0 - uTree * coneBand * (0.34 * halo + 0.20 * smoothstep(0.0, -120.0, coneDist));
+     float aurLum = clamp(dot(aur, vec3(0.35,0.55,0.25)), 0.0, 1.0);
+     // 星空：两层，大小亮度不一，极光亮处被压暗
+     for (int layer = 0; layer < 2; layer++){
+       float sc = layer == 0 ? 150.0 : 300.0;
+       vec2 gp = uv * vec2(sc * 0.56, sc) + float(layer) * 37.0;
+       vec2 g = floor(gp);
+       float h = hash(g + float(layer) * 91.0);
+       vec2 sp = vec2(hash(g + 7.0), hash(g + 13.0)) * 0.76 + 0.12;
+       float sd = length((fract(gp) - sp) * vec2(1.0, 1.4));
+       float thresh = layer == 0 ? 0.965 : 0.978;
+       float tw = 0.45 + 0.55 * abs(sin(t * (0.5 + h * 1.6) + h * 43.0));
+       float star = step(thresh, h) * smoothstep(0.20, 0.015, sd) * tw;
+       vec3 scol = mix(vec3(0.82,0.90,1.0), vec3(1.0,0.90,0.74), step(0.72, hash(g + 29.0)));
+       col += scol * star * (layer == 0 ? 0.95 : 0.55)
+            * smoothstep(0.16, 0.45, uv.y) * (1.0 - aurLum * 0.72);
+     }
+     // 地面：雪地微光 + 极光/树光反射 + 漂移雪雾
+     float ground = smoothstep(0.20, 0.0, uv.y);
+     col += vec3(0.05,0.10,0.13) * ground;
+     vec2 rd = (uv - vec2(0.50, 0.130)) * vec2(1.55, 5.6);
+     col += vec3(0.07,0.15,0.08) * exp(-dot(rd, rd) * 2.4);          // 树下绿光晕
+     vec2 gd = (uv - vec2(0.50, 0.112)) * vec2(2.4, 8.0);
+     col += vec3(0.22,0.16,0.06) * exp(-dot(gd, gd) * 3.0);          // 金色倒影
+     float mist = fbm3(vec2(uv.x * 4.5 - t * 0.022, uv.y * 16.0));
+     col += vec3(0.45,0.62,0.72) * pow(mist, 2.0) * ground * 0.16;
+     float mist2 = fbm3(vec2(uv.x * 7.0 + t * 0.016 + 9.0, uv.y * 26.0 + 4.0));
+     col += vec3(0.55,0.72,0.80) * pow(mist2, 2.4) * smoothstep(0.13, 0.0, uv.y) * 0.13;
+     // 暗角
+     float vig = smoothstep(1.28, 0.42, length((uv - 0.5) * vec2(1.38, 1.12)));
+     col *= 0.52 + 0.48 * vig;
+     gl_FragColor = vec4(col, 1.0);
+   }`);
+const bgBuf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, bgBuf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+
+/* 粒子：pos2 color3 size alpha type seed
+   type 0 柔边光点 / 1 装饰球 / 2 雪花 / 3 针叶短笔画 / 4 前景散景盘 / 5 星芒 */
+const ptProg = program(
+  `attribute vec2 aPos; attribute vec3 aCol; attribute vec4 aMisc;
+   varying vec3 vCol; varying vec4 vMisc;
+   void main(){
+     vCol = aCol; vMisc = aMisc;
+     gl_Position = vec4(aPos.x / 540.0 - 1.0, 1.0 - aPos.y / 960.0, 0.0, 1.0);
+     gl_PointSize = aMisc.x;
+   }`,
+  `precision highp float; varying vec3 vCol; varying vec4 vMisc;
+   void main(){
+     vec2 p = gl_PointCoord * 2.0 - 1.0;
+     float d = length(p);
+     float type = vMisc.z;
+     float a = vMisc.y;
+     vec3 col = vCol;
+     if (type < 0.5) {                       // soft glow dot：亮核 + 柔边辉光
+       float core = pow(max(0.0, 1.0 - d), 2.6);
+       float halo = pow(max(0.0, 1.0 - d), 1.15) * 0.38;
+       a *= core + halo;
+       col *= 0.85 + 0.55 * core;
+     } else if (type < 1.5) {                // ornament sphere
+       if (d > 1.0) discard;
+       float z = sqrt(max(0.0, 1.0 - d * d));
+       vec3 n = vec3(p.x, -p.y, z);
+       vec3 l = normalize(vec3(-0.45, 0.65, 0.75));
+       float diff = 0.30 + 0.85 * max(0.0, dot(n, l));
+       float spec = pow(max(0.0, dot(reflect(-l, n), vec3(0.0,0.0,1.0))), 46.0);
+       float spec2 = pow(max(0.0, dot(reflect(normalize(vec3(0.55,-0.5,0.7)), n), vec3(0.0,0.0,1.0))), 18.0);
+       float rim = pow(1.0 - z, 3.0) * 0.35;
+       col = col * diff + vec3(1.0, 0.98, 0.92) * spec * 1.05
+           + col * spec2 * 0.5 + vec3(0.55, 0.85, 0.65) * rim;
+       if (p.y < -0.80 && abs(p.x) < 0.24)   // 金色挂帽
+         col = mix(vec3(0.85, 0.64, 0.24), vec3(1.0, 0.86, 0.45), 0.5 - p.x);
+       a *= smoothstep(1.0, 0.9, d);
+     } else if (type < 2.5) {                // snowflake：六枝 + 两圈分叉 + 六角心
+       float ang = atan(p.y, p.x);
+       float spoke = pow(abs(cos(ang * 3.0)), 16.0);
+       float br1 = pow(abs(cos(ang * 3.0 + 0.72)), 34.0) * smoothstep(0.30, 0.52, d) * smoothstep(0.88, 0.60, d);
+       float br2 = pow(abs(cos(ang * 3.0 - 0.72)), 34.0) * smoothstep(0.30, 0.52, d) * smoothstep(0.88, 0.60, d);
+       float br3 = pow(abs(cos(ang * 3.0 + 0.85)), 44.0) * smoothstep(0.58, 0.76, d) * smoothstep(1.0, 0.86, d);
+       float br4 = pow(abs(cos(ang * 3.0 - 0.85)), 44.0) * smoothstep(0.58, 0.76, d) * smoothstep(1.0, 0.86, d);
+       float hex = max(abs(p.x) * 0.866 + abs(p.y) * 0.5, abs(p.y));
+       float core = smoothstep(0.20, 0.10, hex);
+       float tips = spoke * smoothstep(0.86, 0.97, d) * smoothstep(1.0, 0.97, d);
+       a *= clamp(spoke * smoothstep(1.0, 0.6, d) + (br1 + br2) * 0.85
+                  + (br3 + br4) * 0.7 + core + tips, 0.0, 1.0);
+       col *= 0.9 + 0.35 * core;
+     } else if (type < 3.5) {                // needle streak：两头尖的短笔画，尖端更亮
+       float ca = cos(vMisc.w * 6.2831), sa = sin(vMisc.w * 6.2831);
+       vec2 q = mat2(ca, -sa, sa, ca) * p;
+       float taper = smoothstep(0.36, 0.0, abs(q.y) * (0.55 + abs(q.x) * 1.15));
+       a *= taper * smoothstep(1.0, 0.12, abs(q.x));
+       col *= 0.78 + 0.55 * smoothstep(-1.0, 1.0, q.x);
+     } else if (type < 4.5) {                // bokeh disc：中心淡、边缘亮环
+       float disc = smoothstep(1.0, 0.90, d);
+       float rim = smoothstep(0.45, 0.97, d);
+       a *= disc * (0.58 + 0.42 * rim);
+     } else {                                // star glint：四芒星闪
+       float core = exp(-d * d * 7.0);
+       float streakH = exp(-abs(p.y) * 16.0) * exp(-abs(p.x) * 2.4);
+       float streakV = exp(-abs(p.x) * 16.0) * exp(-abs(p.y) * 2.4);
+       a *= clamp(core + (streakH + streakV) * 0.75, 0.0, 1.0);
+       col *= 1.0 + core * 0.6;
+     }
+     if (a < 0.003) discard;
+     gl_FragColor = vec4(col, a);
+   }`);
+const ptBuf = gl.createBuffer();
+
+/* ---------- 粒子数据 ---------- */
+const R = Math.random;
+const TAU = Math.PI * 2;
+const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+const ease = v => { v = clamp01(v); return v * v * (3 - 2 * v); };
+const easeInOutCubic = v => { v = clamp01(v); return v < 0.5 ? 4 * v * v * v : 1 - Math.pow(-2 * v + 2, 3) / 2; };
+const easeOutBack = v => { v = clamp01(v); const c = 1.70158; return 1 + (c + 1) * Math.pow(v - 1, 3) + c * Math.pow(v - 1, 2); };
+const lerp = (a, b, t) => a + (b - a) * t;
+const radiusAt = h => 350 * Math.pow(1 - h, 0.92) + 6;
+
+/* 装饰球与雪花（普通混合，先画） */
+const ornaments = [];
+(function makeOrnaments() {
+  const cols = [[0.94,0.09,0.15],[1.0,0.68,0.16],[0.86,0.90,0.97],[0.85,0.06,0.26],[1.0,0.80,0.30],[0.80,0.14,0.60]];
+  for (let i = 0; i < 34; i++) {
+    const h = 0.05 + 0.88 * Math.pow(R(), 0.82);
+    const ang = R() * TAU;
+    ornaments.push({ kind: 1, h, cosA: Math.cos(ang), sinA: Math.sin(ang),
+      rad: radiusAt(h) * (0.78 + R() * 0.18), y: TREE_BASE - h * TREE_H,
+      size: 27 + R() * 21, col: cols[i % cols.length], delay: R() * 1.5, seed: R() });
+  }
+  for (let i = 0; i < 18; i++) {
+    const h = 0.08 + 0.86 * R();
+    const ang = R() * TAU;
+    ornaments.push({ kind: 2, h, cosA: Math.cos(ang), sinA: Math.sin(ang),
+      rad: radiusAt(h) * (0.82 + R() * 0.20), y: TREE_BASE - h * TREE_H,
+      size: 44 + R() * 26, col: [0.93, 0.97, 1.0], delay: R() * 1.6, seed: R() });
+  }
+})();
+
+/* 针叶树冠：4.2 万，8 层下垂枝层，核心/中层/边缘绒毛三档 */
+const needles = [];
+(function makeFir() {
+  const deep = [0.012, 0.20, 0.09], mid = [0.030, 0.46, 0.22],
+        bright = [0.16, 0.76, 0.36], tip = [0.42, 0.90, 0.40];
+  let made = 0;
+  while (made < 42000) {
+    const h = R();
+    if (R() > 1 - h * 0.72) continue;              // 下部更密（面积大）
+    const tier = Math.min(7, (h * 8) | 0);
+    const frac = h * 8 - tier;                     // 层内位置，0=层底
+    const bulge = 0.94 + 0.10 * Math.pow(1 - frac, 1.4);   // 层底外张、层顶收进
+    const u = R();
+    let rf, alphaBase, sizeBase;
+    if (u < 0.30)      { rf = Math.sqrt(R()) * 0.62; alphaBase = 0.20; sizeBase = 8.5; }
+    else if (u < 0.72) { rf = 0.55 + R() * 0.38;     alphaBase = 0.34; sizeBase = 7.5; }
+    else               { rf = 0.88 + R() * 0.17;     alphaBase = 0.48; sizeBase = 6.5; }
+    const ang = R() * TAU;
+    const droop = rf * rf * 14 * (0.35 + 0.65 * (1 - frac));  // 枝梢下垂
+    const shade = R();
+    let r, g, b;
+    if (shade < 0.45)      { const k = shade / 0.45;        r = lerp(deep[0], mid[0], k);    g = lerp(deep[1], mid[1], k);    b = lerp(deep[2], mid[2], k); }
+    else if (shade < 0.85) { const k = (shade - 0.45) / 0.40; r = lerp(mid[0], bright[0], k); g = lerp(mid[1], bright[1], k); b = lerp(mid[2], bright[2], k); }
+    else                   { const k = (shade - 0.85) / 0.15; r = lerp(bright[0], tip[0], k); g = lerp(bright[1], tip[1], k); b = lerp(bright[2], tip[2], k); }
+    if (rf > 0.92) { r = lerp(r, tip[0], 0.45); g = lerp(g, tip[1], 0.45); b = lerp(b, tip[2], 0.45); }
+    const gold = R() < 0.035;
+    if (gold) { r = 0.98; g = 0.79; b = 0.38; }
+    needles.push({
+      rad: radiusAt(h) * bulge * rf,
+      y: TREE_BASE - h * TREE_H + droop + (R() - 0.5) * 9,
+      cosA: Math.cos(ang), sinA: Math.sin(ang),
+      r, g, b, shade, gold,
+      size: (sizeBase + R() * 7.5) * 1.28,
+      alpha: alphaBase * (0.75 + R() * 0.55) * (0.34 + 0.66 * Math.min(1, radiusAt(h) / 300)),
+      start: 1.05 + h * 1.45 + R() * 0.28,
+      seed: R(),
+    });
+    made++;
+  }
+})();
+
+/* 树冠核心体积光（大而淡的柔光，模拟 bloom） */
+const coreGlow = [];
+for (let i = 0; i < 5200; i++) {
+  const h = Math.pow(R(), 0.85), ang = R() * TAU;
+  coreGlow.push({ rad: radiusAt(h) * Math.sqrt(R()) * 0.82, y: TREE_BASE - h * TREE_H,
+    cosA: Math.cos(ang), sinA: Math.sin(ang), size: 22 + R() * 35,
+    alpha: (0.010 + R() * 0.018) * (0.4 + 0.6 * Math.min(1, radiusAt(h) / 250)), start: 1.1 + h * 1.4, seed: R() });
+}
+/* 边缘绒毛亮点 */
+const fluff = [];
+for (let i = 0; i < 7000; i++) {
+  const h = R(), ang = R() * TAU;
+  const tier = Math.min(7, (h * 8) | 0), frac = h * 8 - tier;
+  fluff.push({ rad: radiusAt(h) * (0.94 + 0.10 * Math.pow(1 - frac, 1.4)) * (0.93 + R() * 0.15),
+    y: TREE_BASE - h * TREE_H + 16 * (1 - frac) + (R() - 0.5) * 12,
+    cosA: Math.cos(ang), sinA: Math.sin(ang), size: 3.8 + R() * 5.6,
+    alpha: (0.26 + R() * 0.32) * (0.45 + 0.55 * Math.min(1, radiusAt(h) / 260)), start: 1.1 + h * 1.45, seed: R(), gold: R() < 0.06 });
+}
+/* 树冠闪烁灯点 */
+const treeLights = [];
+for (let i = 0; i < 3600; i++) {
+  const h = Math.pow(R(), 0.9), ang = R() * TAU;
+  treeLights.push({ rad: radiusAt(h) * (0.35 + Math.sqrt(R()) * 0.62), y: TREE_BASE - h * TREE_H,
+    cosA: Math.cos(ang), sinA: Math.sin(ang), size: 3.8 + R() * 5.6,
+    start: 1.2 + h * 1.4, seed: R(), glint: R() < 0.07 });
+}
+
+/* 螺旋彩带：主点链 + 辉光层 */
+const ribbon = [];
+for (let i = 0; i < 5400; i++)
+  ribbon.push({ s: Math.pow(R(), 0.97), jr: (R() + R() - 1) * 27, jy: (R() + R() - 1) * 17,
+    size: 5.6 + R() * 6.0, alpha: 0.55 + R() * 0.35, seed: R(), halo: false });
+for (let i = 0; i < 2400; i++)
+  ribbon.push({ s: R(), jr: (R() + R() - 1) * 33, jy: (R() + R() - 1) * 21,
+    size: 17 + R() * 15, alpha: 0.045 + R() * 0.04, seed: R(), halo: true });
+
+/* 五角星：密描边 + 内部填充光尘 + 星芒；每颗有出发延迟与弧线弯度 */
+const starPts = [];
+(function makeStar() {
+  const verts = [];
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + i * Math.PI / 5;
+    const r = i % 2 ? 0.46 : 1.0;
+    verts.push([Math.cos(a) * r, Math.sin(a) * r]);
+  }
+  function add(x, y, inner) {
+    const angN = (Math.atan2(y, x) + Math.PI) / TAU;      // 0..1 绕星一周
+    starPts.push({ x, y, inner, seed: R(),
+      delay: angN * 0.28 + R() * 0.22 + (inner ? 0.15 : 0),
+      dur: 1.05 + R() * 0.18,
+      bowX: 105 + R() * 115, bowY: -(40 + R() * 95),
+      swirlAmp: 10 + R() * 24, swirlPh: R() * TAU,
+      trail: R() < 0.55 });
+  }
+  for (let i = 0; i < 5600; i++) {
+    const e = i % 10, t = R();
+    const A = verts[e], B = verts[(e + 1) % 10];
+    const spread = (R() + R() + R() - 1.5) * 0.034;
+    const edx = B[0] - A[0], edy = B[1] - A[1], el = Math.hypot(edx, edy);
+    add(lerp(A[0], B[0], t) - edy / el * spread, lerp(A[1], B[1], t) + edx / el * spread, false);
+  }
+  for (let i = 0; i < 1600; i++) {           // 内部填充光尘
+    const e = (R() * 10) | 0, t = Math.pow(R(), 0.7) * 0.86;
+    const A = verts[e];
+    add(A[0] * t + (R() - 0.5) * 0.07, A[1] * t + (R() - 0.5) * 0.07, true);
+  }
+})();
+/* 星顶凝聚闪光粒子 */
+const starBurst = [];
+for (let i = 0; i < 340; i++) {
+  const a = R() * TAU, v = 40 + Math.pow(R(), 1.4) * 190;
+  starBurst.push({ vx: Math.cos(a) * v, vy: Math.sin(a) * v, seed: R() });
+}
+
+/* 地面光环 */
+const rings = [];
+(function makeRings() {
+  const defs = [[235, 0.17], [315, -0.12], [385, 0.09], [440, -0.065]];
+  defs.forEach((d, ri) => {
+    const n = 950 + ri * 360;
+    for (let i = 0; i < n; i++) {
+      const pick = R();
+      rings.push({ rx: d[0] + (R() + R() - 1) * 13, speed: d[1], ang: R() * TAU,
+        seed: R(), col: pick < 0.55 ? [0.94, 0.96, 1.0] : pick < 0.82 ? [1.0, 0.80, 0.86] : [1.0, 0.84, 0.50] });
+    }
+  });
+})();
+
+/* 金色盘旋轨迹（生成期） */
+const swirl = [];
+for (let i = 0; i < 1600; i++)
+  swirl.push({ s: R(), seed: R(), off: (R() + R() - 1) * 64 });
+
+/* 树周漂移金尘 */
+const dust = [];
+for (let i = 0; i < 1400; i++)
+  dust.push({ x: 70 + R() * 940, y: R() * H, v: 9 + R() * 22, seed: R(), size: 1.6 + R() * 3.2 });
+
+/* 烟花：球面均匀散射 + 重力 + 拖尾 */
+const BURSTS = [
+  { t: 3.3,  x: 905, y: 690, col: [1.0, 0.80, 0.38] },
+  { t: 4.6,  x: 175, y: 610, col: [1.0, 0.55, 0.68] },
+  { t: 5.9,  x: 920, y: 560, col: [0.55, 1.0, 0.78] },
+  { t: 7.9,  x: 165, y: 760, col: [0.72, 0.85, 1.0] },
+  { t: 9.9,  x: 915, y: 820, col: [1.0, 0.48, 0.42] },
+  { t: 11.9, x: 185, y: 540, col: [1.0, 0.82, 0.42] },
+  { t: 13.0, x: 900, y: 720, col: [0.95, 0.90, 1.0] },
+];
+const fireworks = [];
+BURSTS.forEach((b, bi) => {
+  for (let i = 0; i < 560; i++) {
+    const u = R() * 2 - 1, a = R() * TAU, s = Math.sqrt(1 - u * u);
+    const speed = 300 * (0.72 + R() * 0.38) * (R() < 0.18 ? 0.55 : 1);  // 主壳 + 内层
+    fireworks.push({ bi, vx: Math.cos(a) * s * speed, vy: u * speed,
+      seed: R(), white: R() < 0.12, glint: R() < 0.05 });
+  }
+});
+
+/* 雪 / 前景散景 */
+const snow = [];
+for (let i = 0; i < 900; i++)
+  snow.push({ x: R() * W, y: R() * H, v: 15 + R() * 34, seed: R(), size: 1.6 + R() * 3.0 });
+const bokeh = [];
+for (let i = 0; i < 70; i++) {
+  const pick = R();
+  bokeh.push({ x: R() * 980 - 80, y: 1240 + R() * 620, size: 18 + Math.pow(R(), 1.6) * 72,
+    seed: R(), drift: 10 + R() * 26,
+    col: pick < 0.62 ? [1.0, 0.80, 0.44] : pick < 0.85 ? [0.55, 1.0, 0.75] : [1.0, 0.62, 0.70] });
+}
+
+const TRAIL_SLOTS = starPts.filter(p => p.trail).length * 2;
+const TOTAL = ornaments.length * 2 + needles.length + coreGlow.length + fluff.length +
+  treeLights.length + ribbon.length + starPts.length + TRAIL_SLOTS + starBurst.length +
+  rings.length + swirl.length + dust.length + fireworks.length * 3 + snow.length +
+  bokeh.length + 96;
+const buf = new Float32Array(TOTAL * 9);
+let cursor = 0;
+function put(x, y, r, g, b, size, alpha, type, seed) {
+  const o = cursor * 9;
+  buf[o] = x; buf[o + 1] = y;
+  buf[o + 2] = r; buf[o + 3] = g; buf[o + 4] = b;
+  buf[o + 5] = size; buf[o + 6] = alpha; buf[o + 7] = type; buf[o + 8] = seed;
+  cursor++;
+}
+
+const PALETTE = [[1.0,0.79,0.36],[0.92,0.95,1.0],[0.55,1.0,0.78],[1.0,0.56,0.66],[1.0,0.79,0.36]];
+function paletteAt(t, out) {
+  if (t < 6) { out[0] = PALETTE[0][0]; out[1] = PALETTE[0][1]; out[2] = PALETTE[0][2]; return out; }
+  const ph = ((t - 6) / 8) * 4;
+  const i = Math.floor(ph) % 4, k = ease(ph - Math.floor(ph));
+  out[0] = lerp(PALETTE[i][0], PALETTE[i + 1][0], k);
+  out[1] = lerp(PALETTE[i][1], PALETTE[i + 1][1], k);
+  out[2] = lerp(PALETTE[i][2], PALETTE[i + 1][2], k);
+  return out;
+}
+
+const greet = document.getElementById("greet");
+const pal = [1, 0.79, 0.36];
+const ornPos = ornaments.map(() => ({ x: 0, y: 0, a: 0, s: 0 }));
+
+function frame(nowMs) {
+  const total = HOLD ? parseFloat(params.get("t") || "0") : (nowMs - startAt) / 1000;
+  const t = ((total % LOOP) + LOOP) % LOOP;
+  const rot = total * 0.055;                       // 树冠缓慢自转
+  const cosRot = Math.cos(rot), sinRot = Math.sin(rot);
+  paletteAt(t, pal);
+  const tintAmt = t < 6 ? 0 : 0.20 * ease((t - 6) / 1.2);
+
+  cursor = 0;
+
+  /* --- 装饰球 / 雪花（普通混合段） --- */
+  ornaments.forEach((o, i) => {
+    const appear = easeOutBack((t - 3.0 - o.delay) / 0.7);
+    const cosA = o.cosA * cosRot - o.sinA * sinRot;
+    const sinA = o.sinA * cosRot + o.cosA * sinRot;
+    const x = TREE_X + cosA * o.rad;
+    const y = o.y + Math.sin(total * 1.3 + o.seed * 9) * 2;
+    const front = 0.35 + 0.65 * clamp01(sinA * 0.5 + 0.5);
+    const size = Math.max(0.1, o.size * appear * (0.8 + 0.25 * front));
+    const alpha = clamp01(appear) * (o.kind === 1 ? 0.97 : 0.88) * front;
+    put(x, y, o.col[0], o.col[1], o.col[2], size, alpha, o.kind, o.seed);
+    ornPos[i].x = x; ornPos[i].y = y; ornPos[i].a = alpha; ornPos[i].s = size;
+  });
+  const ornCount = cursor;
+
+  /* --- 装饰辉光（叠加段开头） --- */
+  ornaments.forEach((o, i) => {
+    const p = ornPos[i];
+    put(p.x, p.y, o.col[0], o.col[1], o.col[2], p.s * 2.7, p.a * 0.15, 0, o.seed);
+  });
+
+  /* --- 地面光环：流动 + 明暗波 --- */
+  for (const r of rings) {
+    const a = r.ang + total * r.speed;
+    const sa = Math.sin(a);
+    const front = sa * 0.5 + 0.5;
+    const wave = 0.55 + 0.45 * Math.sin(a * 3 - total * 2.1 + r.seed * 6);
+    const tw = 0.6 + 0.4 * Math.sin(total * 2.6 + r.seed * 44);
+    put(TREE_X + Math.cos(a) * r.rx, 1672 + sa * r.rx * 0.20,
+        r.col[0], r.col[1], r.col[2],
+        3.0 + front * 4.6, (0.15 + front * 0.68) * wave * tw, 0, r.seed);
+  }
+
+  /* --- 树冠核心体积光 --- */
+  for (const g of coreGlow) {
+    const p = ease((t - g.start) / 0.6);
+    if (p <= 0) { put(-100, -100, 0, 0, 0, 1, 0, 0, g.seed); continue; }
+    const sinA = g.sinA * cosRot + g.cosA * sinRot;
+    const cosA = g.cosA * cosRot - g.sinA * sinRot;
+    const front = 0.45 + 0.55 * clamp01(sinA * 0.5 + 0.5);
+    put(TREE_X + cosA * g.rad, g.y,
+        lerp(0.06, pal[0], tintAmt * 0.7), lerp(0.48, pal[1], tintAmt * 0.7), lerp(0.26, pal[2], tintAmt * 0.7),
+        g.size, p * g.alpha * front, 0, g.seed);
+  }
+
+  /* --- 针叶树冠（由下向上堆叠） --- */
+  for (const n of needles) {
+    const p = ease((t - n.start) / 0.55);
+    if (p <= 0) { put(-100, -100, 0, 0, 0, 1, 0, 3, n.seed); continue; }
+    const cosA = n.cosA * cosRot - n.sinA * sinRot;
+    const sinA = n.sinA * cosRot + n.cosA * sinRot;
+    let x = TREE_X + cosA * n.rad;
+    let y = n.y;
+    if (p < 1) {                                   // 盘旋汇入
+      const sa = Math.atan2(sinA, cosA) + (1 - p) * 5.2;
+      const sr = n.rad + (1 - p) * 240;
+      x = lerp(TREE_X + Math.cos(sa) * sr, x, p);
+      y = lerp(y - (1 - p) * 200, y, p);
+    }
+    let r = n.r, g = n.g, b = n.b;
+    if (tintAmt > 0 && !n.gold) {
+      const k = tintAmt * (0.35 + n.shade * 0.65);
+      r = lerp(r, pal[0], k); g = lerp(g, pal[1], k); b = lerp(b, pal[2], k);
+    }
+    const tw = 0.84 + 0.20 * Math.sin(total * (1.5 + n.seed * 2.0) + n.seed * 60);
+    const front = 0.42 + 0.58 * clamp01(sinA * 0.5 + 0.5);
+    put(x, y, r, g, b, n.size * (0.78 + 0.38 * front),
+        p * n.alpha * front * tw, 3, n.seed);
+  }
+
+  /* --- 边缘绒毛 --- */
+  for (const f of fluff) {
+    const p = ease((t - f.start) / 0.55);
+    if (p <= 0) { put(-100, -100, 0, 0, 0, 1, 0, 0, f.seed); continue; }
+    const cosA = f.cosA * cosRot - f.sinA * sinRot;
+    const sinA = f.sinA * cosRot + f.cosA * sinRot;
+    const front = 0.30 + 0.70 * clamp01(sinA * 0.5 + 0.5);
+    const tw = 0.65 + 0.45 * Math.sin(total * 2.2 + f.seed * 70);
+    if (f.gold) put(TREE_X + cosA * f.rad, f.y, 1.0, 0.82, 0.42, f.size, p * f.alpha * front * tw, 0, f.seed);
+    else put(TREE_X + cosA * f.rad, f.y,
+        lerp(0.28, pal[0], tintAmt), lerp(0.86, pal[1], tintAmt), lerp(0.40, pal[2], tintAmt),
+        f.size, p * f.alpha * front * tw, 0, f.seed);
+  }
+
+  /* --- 树冠闪烁灯点 --- */
+  for (const g of treeLights) {
+    const p = ease((t - g.start) / 0.6);
+    if (p <= 0) { put(-100, -100, 0, 0, 0, 1, 0, 0, g.seed); continue; }
+    const cosA = g.cosA * cosRot - g.sinA * sinRot;
+    const sinA = g.sinA * cosRot + g.cosA * sinRot;
+    const front = 0.3 + 0.7 * clamp01(sinA * 0.5 + 0.5);
+    const tw = 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(total * 2.8 + g.seed * 84), 2);
+    put(TREE_X + cosA * g.rad, g.y,
+        lerp(0.82, pal[0], 0.4 + tintAmt), lerp(1.0, pal[1], 0.4 + tintAmt), lerp(0.86, pal[2], 0.4 + tintAmt),
+        g.glint ? g.size * 3.4 : g.size, p * 0.82 * front * tw, g.glint ? 5 : 0, g.seed);
+  }
+
+  /* --- 螺旋彩带（自上而下绕 3.5 圈，点链 + 辉光） --- */
+  const ribbonReveal = ease((t - 1.85) / 1.35);
+  for (const rb of ribbon) {
+    const s = rb.s;
+    const local = clamp01((ribbonReveal - s) * 9);
+    if (local <= 0) { put(-100, -100, 0, 0, 0, 1, 0, 0, rb.seed); continue; }
+    const h = 1 - s;
+    const ang = s * 3.5 * TAU + rot + 0.6;
+    const front = clamp01(Math.sin(ang) * 0.5 + 0.5);
+    const pulse = 0.74 + 0.26 * Math.sin(total * 3.4 - s * 28);
+    put(TREE_X + Math.cos(ang) * (radiusAt(h) + 27 + rb.jr),
+        TREE_TOP + 16 + s * (TREE_H - 44) + rb.jy,
+        lerp(pal[0], 1, 0.07), lerp(pal[1], 1, 0.07), lerp(pal[2], 1, 0.07),
+        rb.size, Math.min(1, local * (rb.halo ? 0.35 + front * 0.65 : 0.10 + front * 0.90) * rb.alpha * pulse * 1.18),
+        0, rb.seed);
+  }
+
+  /* --- 金色盘旋轨迹（1–3s 生成期） --- */
+  const swirlAmt = ease((t - 0.95) / 0.4) * (1 - ease((t - 2.75) / 0.7));
+  for (const sw of swirl) {
+    if (swirlAmt <= 0) { put(-100, -100, 0, 0, 0, 1, 0, 0, sw.seed); continue; }
+    const ph = (sw.s + total * 0.17) % 1;
+    const ang = ph * TAU * 3 + total * 0.95;
+    const rad = lerp(405, 66, ph) + sw.off;
+    const front = 0.35 + 0.65 * clamp01(Math.sin(ang) * 0.5 + 0.5);
+    put(TREE_X + Math.cos(ang) * rad,
+        lerp(1665, TREE_TOP + 40, Math.pow(ph, 0.85)) + Math.sin(ang) * 21,
+        1.0, 0.83, 0.43, 3.4 + sw.seed * 5.4,
+        swirlAmt * (0.22 + 0.78 * ph) * 0.9 * front, 0, sw.seed);
+  }
+
+  /* --- 五角星：呼吸旋转 → 逐个沿贝塞尔弧线飞向树顶 → 过冲回弹凝聚 --- */
+  const flyStart = 1.0;
+  // 大星姿态（呼吸 + 微旋转，出发后随 p 衰减）
+  const bigBreath = 1 + 0.016 * Math.sin(total * 2.1);
+  const bigRot = 0.035 * Math.sin(total * 0.65);
+  // 树顶小星姿态（凝聚后呼吸 + 摆动）
+  const smallBreath = 1 + 0.035 * Math.sin(total * 2.7);
+  const smallRot = 0.06 * Math.sin(total * 0.9);
+  const cosBR = Math.cos(bigRot), sinBR = Math.sin(bigRot);
+  const cosSR = Math.cos(smallRot), sinSR = Math.sin(smallRot);
+
+  // 星心柔光：大星在原地 / 飞行中沿弧线 / 凝聚后在树顶
+  const flyP = easeInOutCubic((t - flyStart - 0.25) / 1.35);
+  const glowCx = lerp(STAR_HOME.x, STAR_TOP.x, flyP) + Math.sin(flyP * Math.PI) * 140;
+  const glowCy = lerp(STAR_HOME.y, STAR_TOP.y, flyP) - Math.sin(flyP * Math.PI) * 120;
+  const flash = Math.exp(-Math.pow(t - 2.62, 2) / 0.018);
+  for (let i = 0; i < 4; i++) {
+    const k = i / 3;
+    const px = lerp(glowCx, STAR_HOME.x, k * flyP * 0.55);
+    const py = lerp(glowCy, STAR_HOME.y, k * flyP * 0.55);
+    put(px, py, 1.0, 0.86, 0.50,
+        lerp(285, 150, flyP) * (1 - k * 0.35),
+        (0.030 + flash * 0.05) * (1 - k * 0.55), 0, k);
+  }
+
+  for (const sp of starPts) {
+    const rawP = (t - flyStart - sp.delay) / sp.dur;
+    const p = easeInOutCubic(rawP);
+    // 起点：大星描边（呼吸随出发衰减）
+    const br = STAR_HOME.r * (1 + (bigBreath - 1) * (1 - p));
+    const sx = STAR_HOME.x + (sp.x * cosBR - sp.y * sinBR) * br;
+    const sy = STAR_HOME.y + (sp.x * sinBR + sp.y * cosBR) * br;
+    // 终点：树顶小星
+    let ex = STAR_TOP.x + (sp.x * cosSR - sp.y * sinSR) * STAR_R_SMALL * smallBreath;
+    let ey = STAR_TOP.y + (sp.x * sinSR + sp.y * cosSR) * STAR_R_SMALL * smallBreath;
+    // 到达后弹簧回弹（径向过冲衰减）
+    const ageA = t - (flyStart + sp.delay + sp.dur);
+    if (ageA > 0 && ageA < 1.0) {
+      const spring = 1 + 0.34 * Math.exp(-ageA * 3.6) * Math.sin(ageA * 11 + sp.seed * 2.5);
+      ex = STAR_TOP.x + (ex - STAR_TOP.x) * spring;
+      ey = STAR_TOP.y + (ey - STAR_TOP.y) * spring;
+    }
+    // 控制点：中点向右上弓出，每颗弯度不同
+    const cx = (sx + ex) / 2 + sp.bowX;
+    const cy = (sy + ey) / 2 + sp.bowY;
+    const tw = 0.62 + 0.38 * Math.sin(total * 3.6 + sp.seed * 74);
+    const baseSize = sp.inner ? 3.2 + sp.seed * 4.2 : 4.4 + sp.seed * 6.2;
+    const size = baseSize * (1 - p * 0.22) * (1 + flash * 0.5);
+    const alpha = sp.inner ? (1 - p * 0.35) * 0.34 * tw : Math.min(1, 0.88 * tw + flash * 0.4);
+    const cr = sp.inner ? 0.88 : (sp.seed < 0.3 ? 1.0 : 1.0);
+    const cg = sp.inner ? 0.68 : (sp.seed < 0.18 ? 0.98 : 0.78);
+    const cb = sp.inner ? 0.34 : (sp.seed < 0.18 ? 0.92 : 0.34);
+    const emit = (pp, aMul, sMul) => {
+      const q = 1 - pp;
+      let x = q * q * sx + 2 * q * pp * cx + pp * pp * ex;
+      let y = q * q * sy + 2 * q * pp * cy + pp * pp * ey;
+      if (pp > 0 && pp < 1) {                    // 螺旋编织偏移
+        const sw = Math.sin(pp * Math.PI) * sp.swirlAmp;
+        const ph = pp * TAU * 1.6 + sp.swirlPh;
+        x += Math.cos(ph) * sw;
+        y += Math.sin(ph) * sw * 0.8;
+      }
+      put(x, y, cr, cg, cb, size * sMul, alpha * aMul, 0, sp.seed);
+    };
+    emit(p, 1, 1);
+    if (sp.trail) {                              // 拖尾：滞后幽灵
+      if (rawP > 0.02 && rawP < 1.02) {
+        emit(easeInOutCubic(rawP - 0.045), 0.38, 0.82);
+        emit(easeInOutCubic(rawP - 0.10), 0.17, 0.62);
+      } else {
+        put(-100, -100, 0, 0, 0, 1, 0, 0, sp.seed);
+        put(-100, -100, 0, 0, 0, 1, 0, 0, sp.seed);
+      }
+    }
+  }
+  /* 星顶凝聚闪光 */
+  for (const fb of starBurst) {
+    const age = t - 2.58;
+    if (age < 0 || age > 0.85) { put(-100, -100, 0, 0, 0, 1, 0, 0, fb.seed); continue; }
+    const drag = (1 - Math.exp(-age * 3.2)) / 3.2;
+    put(STAR_TOP.x + fb.vx * drag, STAR_TOP.y + fb.vy * drag + 30 * age * age,
+        1.0, 0.88, 0.52, 2.6 + fb.seed * 3.6,
+        Math.pow(1 - age / 0.85, 1.5) * 0.95, fb.seed < 0.12 ? 5 : 0, fb.seed);
+  }
+
+  /* --- 烟花：球面散射 + 拖尾 + 重力下坠 + 闪烁消散 --- */
+  for (const f of fireworks) {
+    const b = BURSTS[f.bi];
+    const age = t - b.t;
+    const emitSpark = (a, aMul, sMul) => {
+      if (a < 0 || a > 1.9) { put(-100, -100, 0, 0, 0, 1, 0, 0, f.seed); return; }
+      const drag = 0.05 + (1 - Math.exp(-a * 1.25)) / 1.25;
+      const x = b.x + f.vx * drag;
+      const y = b.y + f.vy * drag + 62 * a * a;            // 重力
+      let alpha = Math.pow(clamp01(1 - a / 1.9), 1.35);
+      if (a > 0.85) alpha *= 0.45 + 0.55 * Math.abs(Math.sin(total * 11 + f.seed * 95));  // 晚期闪烁
+      const flashIn = clamp01(a / 0.16);
+      put(x, y, f.white ? 1.0 : b.col[0], f.white ? 0.98 : b.col[1], f.white ? 0.94 : b.col[2],
+          (3.0 + f.seed * 4.6) * sMul * (f.glint ? 3.2 : 1) * (0.55 + 0.45 * clamp01(a / 0.35)),
+          Math.min(1, alpha * 1.2) * flashIn * aMul, f.glint ? 5 : 0, f.seed);
+    };
+    emitSpark(age, 1, 1);
+    emitSpark(age - 0.05, 0.36, 0.8);                       // 拖尾
+    emitSpark(age - 0.11, 0.16, 0.6);
+  }
+  /* 烟花爆心闪光 */
+  for (const b of BURSTS) {
+    const age = t - b.t;
+    if (age >= 0 && age < 0.30)
+      put(b.x, b.y, b.col[0], b.col[1], b.col[2], 74 * (0.4 + age * 2.2),
+          0.10 * (1 - age / 0.30), 0, 0.5);
+    else put(-100, -100, 0, 0, 0, 1, 0, 0, 0.5);
+  }
+
+  /* --- 树周金尘 --- */
+  for (const d of dust) {
+    const y = ((d.y - total * d.v) % (H + 30) + H + 30) % (H + 30) - 15;
+    const x = d.x + Math.sin(total * 0.4 + d.seed * 26) * 26;
+    const tw = 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(total * 1.8 + d.seed * 60), 2);
+    put(x, y, 1.0, 0.84, 0.48, d.size, 0.30 * tw, 0, d.seed);
+  }
+
+  /* --- 雪点 --- */
+  for (const s of snow) {
+    const y = (s.y + total * s.v) % (H + 20) - 10;
+    const x = s.x + Math.sin(total * 0.5 + s.seed * 20) * 17;
+    put(x, y, 0.88, 0.93, 1.0, s.size, 0.10 + s.seed * 0.24, 0, s.seed);
+  }
+
+  /* --- 前景散景 --- */
+  for (const bk of bokeh) {
+    const x = bk.x + ((total * bk.drift + bk.seed * 520) % 1040);
+    const y = bk.y + Math.sin(total * 0.35 + bk.seed * 30) * 24;
+    const tw = 0.5 + 0.5 * Math.sin(total * 0.8 + bk.seed * 50);
+    put(x, y, bk.col[0], bk.col[1], bk.col[2], bk.size, 0.013 + tw * 0.027, 4, bk.seed);
+  }
+
+  /* ---------- 绘制 ---------- */
+  gl.viewport(0, 0, W, H);
+  gl.disable(gl.BLEND);
+  gl.useProgram(bgProg);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bgBuf);
+  const bp = gl.getAttribLocation(bgProg, "p");
+  gl.enableVertexAttribArray(bp);
+  gl.vertexAttribPointer(bp, 2, gl.FLOAT, false, 0, 0);
+  gl.uniform1f(gl.getUniformLocation(bgProg, "uTime"), total);
+  gl.uniform1f(gl.getUniformLocation(bgProg, "uTree"), ease((t - 1.0) / 1.8));
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.disableVertexAttribArray(bp);
+
+  gl.useProgram(ptProg);
+  gl.bindBuffer(gl.ARRAY_BUFFER, ptBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, buf.subarray(0, cursor * 9), gl.DYNAMIC_DRAW);
+  const stride = 36;
+  const aPos = gl.getAttribLocation(ptProg, "aPos");
+  const aCol = gl.getAttribLocation(ptProg, "aCol");
+  const aMisc = gl.getAttribLocation(ptProg, "aMisc");
+  gl.enableVertexAttribArray(aPos); gl.enableVertexAttribArray(aCol); gl.enableVertexAttribArray(aMisc);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, stride, 0);
+  gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, stride, 8);
+  gl.vertexAttribPointer(aMisc, 4, gl.FLOAT, false, stride, 20);
+
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);       // 装饰球实心
+  gl.drawArrays(gl.POINTS, 0, ornCount);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE);                        // 其余发光叠加
+  gl.drawArrays(gl.POINTS, ornCount, cursor - ornCount);
+
+  /* ---------- DOM 层 ---------- */
+  codeInner.style.transform = "translateY(" + (-((total * 34) % CODE_HALF)) + "px)";
+  const gIn = ease((t - 5.0) / 0.9);
+  greet.style.opacity = gIn.toFixed(3);
+  greet.style.transform = "translateY(" + ((1 - gIn) * 26) + "px)";
+
+  if (!HOLD) requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.__replica = { restart() { startAt = performance.now(); } };
+</script>
+<!-- bgm:start 圣诞纯音乐（WebAudio 合成音乐盒《铃儿响叮当》，无外部音频，无开关默认播放） -->
+<script>
+"use strict";
+/* 背景音乐：WebAudio 现场合成音乐盒音色《铃儿响叮当》（公版旋律），
+   两遍副歌（第二遍加三度合音+雪橇铃）无缝循环，无外部音频文件，无开关。
+   自动播放尽力而为：加载即尝试 + 微信 WeixinJSBridgeReady 桥接 +
+   前 10 秒每 500ms 重试 resume + 任意第一次交互立即解锁。 */
+(function () {
+  var BPM = 104, BEAT = 60 / BPM;
+  /* 旋律：[起始拍, MIDI 音高, 时值拍]，C 大调，副歌 32 拍 */
+  var E5 = 76, F5 = 77, G5 = 79, D5 = 74, C5 = 72;
+  var CHORUS = [
+    [0,E5,1],[1,E5,1],[2,E5,2], [4,E5,1],[5,E5,1],[6,E5,2],
+    [8,E5,1],[9,G5,1],[10,C5,1],[11,D5,1], [12,E5,4],
+    [16,F5,1],[17,F5,1],[18,F5,1],[19,F5,1], [20,F5,1],[21,E5,1],[22,E5,1],[23,E5,1],
+    [24,E5,1],[25,D5,1],[26,D5,1],[27,E5,1], [28,D5,2],[30,G5,2],
+    [32,E5,1],[33,E5,1],[34,E5,2], [36,E5,1],[37,E5,1],[38,E5,2],
+    [40,E5,1],[41,G5,1],[42,C5,1],[43,D5,1], [44,E5,4],
+    [48,F5,1],[49,F5,1],[50,F5,1],[51,F5,1], [52,F5,1],[53,E5,1],[54,E5,1],[55,E5,1],
+    [56,G5,1],[57,G5,1],[58,F5,1],[59,D5,1], [60,C5,4]
+  ];
+  /* 每小节和弦根音（MIDI）：C C C C F C G G / C C C C F C G C */
+  var CHORDS = [48,48,48,48, 53,48,55,55, 48,48,48,48, 53,48,55,48];
+  var LOOP_BEATS = 64, LOOP_SEC = LOOP_BEATS * BEAT;
+  var SCALE = [0,2,4,5,7,9,11];
+  function thirdBelow(m) {
+    var pc = m % 12, idx = SCALE.indexOf(pc);
+    if (idx < 0) return m - 4;
+    var oct = Math.floor(m / 12), i2 = idx - 2;
+    if (i2 < 0) { i2 += 7; oct -= 1; }
+    return oct * 12 + SCALE[i2];
+  }
+  function freq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+
+  var AC = window.AudioContext || window.webkitAudioContext;
+  var dbg = { notesScheduled: 0, state: "none", started: false, retries: 0 };
+  window.__bgm = dbg;
+  if (!AC) return;
+
+  var ctx = new AC();
+  var master = ctx.createGain(); master.gain.value = 0.85;
+  var comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = -16; comp.ratio.value = 6;
+  master.connect(comp); comp.connect(ctx.destination);
+  /* 生成式混响：噪声衰减脉冲，湿声很轻 */
+  var wet = ctx.createGain(); wet.gain.value = 0.16;
+  var verb = ctx.createConvolver();
+  (function () {
+    var len = Math.floor(ctx.sampleRate * 1.9), buf = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (var ch = 0; ch < 2; ch++) {
+      var d = buf.getChannelData(ch);
+      for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6);
+    }
+    verb.buffer = buf;
+  })();
+  wet.connect(verb); verb.connect(master);
+  var bus = ctx.createGain(); bus.connect(master); bus.connect(wet);
+
+  /* 音乐盒音：正弦基音 + 泛音，指数衰减 */
+  function musicBox(midi, t, peak, ringSec) {
+    var f = freq(midi), parts = [[1, 1], [2, 0.32], [3, 0.10], [4.16, 0.05]];
+    for (var i = 0; i < parts.length; i++) {
+      var o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = "sine"; o.frequency.value = f * parts[i][0];
+      var p = peak * parts[i][1], dur = ringSec * (i === 0 ? 1 : 0.55);
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(p, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(bus);
+      o.start(t); o.stop(t + dur + 0.05);
+    }
+    dbg.notesScheduled++;
+  }
+  /* 低音伴奏：柔和三角波根音/五音 */
+  function bass(midi, t, peak) {
+    var o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = "triangle"; o.frequency.value = freq(midi);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(peak, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + BEAT * 1.9);
+    o.connect(g); g.connect(bus);
+    o.start(t); o.stop(t + BEAT * 2);
+    dbg.notesScheduled++;
+  }
+  /* 雪橇铃：高通噪声短促一击（仅第二遍） */
+  var noiseBuf = null;
+  function sleigh(t) {
+    if (!noiseBuf) {
+      noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 0.12, ctx.sampleRate);
+      var d = noiseBuf.getChannelData(0);
+      for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    var src = ctx.createBufferSource(); src.buffer = noiseBuf;
+    var bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 7200; bp.Q.value = 0.9;
+    var g = ctx.createGain();
+    g.gain.setValueAtTime(0.040, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+    src.connect(bp); bp.connect(g); g.connect(bus);
+    src.start(t); src.stop(t + 0.12);
+  }
+
+  /* 事件表：拍 -> 动作；两遍副歌拼成一个循环 */
+  var events = [];
+  for (var pass = 0; pass < 2; pass++) {
+    var off = pass * 32;
+    CHORUS.forEach(function (n) {
+      events.push({ beat: off + n[0], fn: function (t) {
+        musicBox(n[1], t, 0.220, Math.max(1.5, n[2] * BEAT * 1.15));
+      }});
+      if (pass === 1) events.push({ beat: off + n[0], fn: function (t) {
+        musicBox(thirdBelow(n[1]), t, 0.080, 1.3);
+      }});
+    });
+    for (var bar = 0; bar < 8; bar++) {
+      (function (bar) {
+        var root = CHORDS[pass * 8 + bar], b0 = off + bar * 4;
+        events.push({ beat: b0, fn: function (t) { bass(root, t, 0.120); } });
+        events.push({ beat: b0 + 2, fn: function (t) { bass(root + 7, t, 0.080); } });
+        events.push({ beat: b0 + 1, fn: function (t) { musicBox(root + 16, t, 0.045, 1.1); } });
+        events.push({ beat: b0 + 3, fn: function (t) { musicBox(root + 19, t, 0.040, 1.1); } });
+        if (pass === 1) for (var s = 0; s < 4; s++) (function (s) {
+          events.push({ beat: b0 + s, fn: function (t) { sleigh(t); } });
+          events.push({ beat: b0 + s + 0.5, fn: function (t) { sleigh(t); } });
+        })(s);
+      })(bar);
+    }
+  }
+  events.sort(function (a, b) { return a.beat - b.beat; });
+
+  /* 前瞻调度器（全程只有一套）：循环无缝衔接；ctx 挂起时 currentTime 冻结，天然暂停 */
+  var evIdx = 0, loopStart = ctx.currentTime + 0.12;
+  function scheduler() {
+    var horizon = ctx.currentTime + 0.35;
+    while (true) {
+      var ev = events[evIdx], t = loopStart + ev.beat * BEAT;
+      if (t > horizon) break;
+      if (t >= ctx.currentTime - 0.05) ev.fn(Math.max(t, ctx.currentTime));
+      evIdx++;
+      if (evIdx >= events.length) { evIdx = 0; loopStart += LOOP_SEC; }
+    }
+    dbg.state = ctx.state;
+  }
+  setInterval(scheduler, 90); scheduler();
+
+  /* ---- 自动播放：浏览器允许的极限，全部手段都上 ---- */
+  var retryTimer = null;
+  function stopRetry() { if (retryTimer) { clearInterval(retryTimer); retryTimer = null; } }
+  function tryPlay() {           /* 幂等：重复调用不会叠加第二套调度 */
+    if (ctx.state === "running") { dbg.started = true; dbg.state = ctx.state; stopRetry(); return; }
+    var p;
+    try { p = ctx.resume(); } catch (e) { p = null; }
+    if (p && p.then) p.then(function () {
+      dbg.started = ctx.state === "running"; dbg.state = ctx.state;
+      if (dbg.started) stopRetry();
+    }, function () {});
+  }
+  ctx.onstatechange = function () {
+    dbg.state = ctx.state;
+    if (ctx.state === "running") { dbg.started = true; stopRetry(); }
+  };
+  /* a. 加载立即尝试 */
+  tryPlay();
+  /* d. 解锁前每 500ms 重试，最多约 10 秒，成功即停 */
+  retryTimer = setInterval(function () {
+    dbg.retries++;
+    if (ctx.state === "running" || dbg.retries > 20) { stopRetry(); return; }
+    tryPlay();
+  }, 500);
+  /* b. 微信内置浏览器：桥接就绪即可自动出声（正规途径） */
+  function weixinUnlock() {
+    tryPlay();
+    if (window.WeixinJSBridge && WeixinJSBridge.invoke) {
+      try { WeixinJSBridge.invoke("getNetworkType", {}, function () { tryPlay(); }); } catch (e) {}
+    }
+  }
+  if (window.WeixinJSBridge) weixinUnlock();
+  document.addEventListener("WeixinJSBridgeReady", weixinUnlock, false);
+  /* c. 任意第一次交互立即解锁（不需要点特定位置） */
+  ["pointerdown", "touchstart", "touchend", "click", "keydown", "wheel"].forEach(function (type) {
+    addEventListener(type, tryPlay, { passive: true });
+  });
+  addEventListener("pageshow", tryPlay);
+  addEventListener("focus", tryPlay);
+  /* e. 切后台暂停、回前台自动恢复 */
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) { if (ctx.state === "running") ctx.suspend(); }
+    else tryPlay();
+  });
+})();
+</script>
+<!-- bgm:end -->
+</body>
+</html>
